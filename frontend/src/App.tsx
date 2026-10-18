@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BROWSER_EDITION, api } from "./api";
 import { Callout } from "./components/common";
 import ArchitecturePage from "./components/ArchitecturePage";
+import BenchmarksPage from "./components/BenchmarksPage";
+import ExperimentLab from "./components/ExperimentLab";
 import ErrorBoundary from "./components/ErrorBoundary";
 import HistoryPage from "./components/HistoryPage";
 import ImportPage from "./components/ImportPage";
@@ -26,6 +28,8 @@ export type Tab =
   | "metadata"
   | "inference"
   | "memory"
+  | "lab"
+  | "benchmarks"
   | "quantize"
   | "reports"
   | "history"
@@ -39,30 +43,42 @@ interface NavItem {
 }
 
 const NAV: { group: string; items: NavItem[] }[] = [
-  { group: "Model", items: [{ id: "import", label: "Import", icon: "⇪" }] },
   {
-    group: "Architecture",
+    group: "Model",
     items: [
+      { id: "import", label: "Import", icon: "⇪" },
       { id: "overview", label: "Overview", icon: "◉", needsScan: true },
+    ],
+  },
+  {
+    group: "Inspect",
+    items: [
       { id: "architecture", label: "Architecture", icon: "▤", needsScan: true },
       { id: "tensors", label: "Tensors", icon: "▦", needsScan: true },
       { id: "metadata", label: "Metadata", icon: "≡", needsScan: true },
     ],
   },
   {
+    group: "Analyze",
+    items: [
+      { id: "memory", label: "Memory", icon: "◫", needsScan: true },
+      { id: "reports", label: "Compare & export", icon: "⎘" },
+      { id: "lab", label: "Experiments", icon: "⚗", needsScan: true },
+    ],
+  },
+  {
     group: "Run & measure",
     items: [
       { id: "inference", label: "Inference", icon: "▷", needsScan: true },
-      { id: "memory", label: "Performance", icon: "◫", needsScan: true },
+      { id: "benchmarks", label: "Benchmarks", icon: "⏱" },
       { id: "quantize", label: "Quantize", icon: "⚙", needsScan: true },
     ],
   },
   {
     group: "Records",
     items: [
-      { id: "reports", label: "Compare & export", icon: "⎘" },
       { id: "history", label: "History", icon: "⟲" },
-      { id: "settings", label: "Settings", icon: "⚙︎" },
+      { id: "settings", label: "Settings", icon: "☰" },
     ],
   },
 ];
@@ -88,6 +104,8 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [prefs, setPrefsState] = useState<Prefs>(loadPrefs);
   const [hubBusy, setHubBusy] = useState<string | null>(null);
+  // A tensor to open on the Tensors or Experiments page when navigating there from elsewhere.
+  const [focusTensor, setFocusTensor] = useState<string | null>(null);
 
   // Every navigation-changing load gets a ticket; a result whose ticket is stale (the user has opened something
   // else since) is ignored instead of replacing the current model.
@@ -120,7 +138,13 @@ export default function App() {
 
   const navigate = useCallback((t: Tab) => {
     loadSeq.current++; // explicit navigation wins over any load still in flight
+    setFocusTensor(null);
     setTab(t);
+  }, []);
+  const openTensor = useCallback((name: string, where: Tab = "tensors") => {
+    loadSeq.current++;
+    setFocusTensor(name);
+    setTab(where);
   }, []);
 
   const onScanned = useCallback(
@@ -182,14 +206,17 @@ export default function App() {
     if (tab === "history") return <HistoryPage history={history} onOpen={openScan} onChanged={refreshHistory} onDeleted={onDeleted} onError={setError} />;
     if (tab === "reports") return <ReportsPage scan={scan} history={history} onError={setError} />;
     if (tab === "settings") return <SettingsPage prefs={prefs} onPrefs={setPrefs} onError={setError} />;
+    if (tab === "benchmarks") return <BenchmarksPage scan={scan} onError={setError} />;
     if (!scan) return null;
     switch (tab) {
       case "overview":
         return <Overview scan={scan} onNavigate={navigate} onHubInspect={inspectHub} hubBusy={hubBusy} />;
       case "architecture":
-        return <ArchitecturePage key={scan.id} scan={scan} prefs={prefs} />;
+        return <ArchitecturePage key={scan.id} scan={scan} prefs={prefs} onInspectTensor={openTensor} />;
       case "tensors":
-        return <TensorTable scan={scan} />;
+        return <TensorTable scan={scan} focus={focusTensor} onOpenLab={(n) => openTensor(n, "lab")} />;
+      case "lab":
+        return <ExperimentLab scan={scan} focus={focusTensor} />;
       case "metadata":
         return <MetadataPage scan={scan} />;
       case "inference":
@@ -227,7 +254,7 @@ export default function App() {
           <Logo />
           <div>
             <div className="brand-name">Model Surgery</div>
-            <div className="brand-sub">inspect · run · measure</div>
+            <div className="brand-sub">model intelligence workbench</div>
           </div>
         </div>
         <nav aria-label="Main">

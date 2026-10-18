@@ -133,6 +133,52 @@ The Vercel deployment is static. It never runs inference and contains no serverl
 | llama-server | loopback only, random port, random API key, one instance, killed on stop/exit (Job Object on Windows) |
 | Exports | CSV formula-injection guard; Markdown escaping; RFC 5987 filenames |
 
+## 5a. Computational graph (`engine/opgraph.ts`, `oplayout.ts`, `schedule.ts`, `components/GraphView3D.tsx`)
+
+```text
+ScanResult ──► buildOpGraph ──► OpGraph { nodes: operations with tensors/params/bytes/shape/maths,
+                                          edges: data | residual | q | k | v | gate | up | route | passthrough,
+                                          blocks: one per layer (layout: sequential | parallel | ssm | unrecognised) }
+OpGraph + expanded/isolated blocks ──► viewGraph (collapsed blocks become one node; crossing edges re-attached)
+viewGraph ──► layoutGraph  (rank = longest path → y; lanes → x; orthogonal routes; residual rails; column wrap)
+viewGraph ──► waves → steps (Kahn levels: an operation runs only after every input; pass or token-by-token)
+GraphView3D: instanced boxes / ports / arrowheads / head slabs, one RGBA line buffer for all wires,
+             one Points buffer for packets, HTML labels with on-screen-size LOD, render on demand
+```
+
+| Layer | What is verified | What is inferred |
+|---|---|---|
+| Operations with weights | tensor names, shapes, dtypes, bytes | which operation a tensor belongs to (naming conventions) |
+| Operations without weights (RoPE, caches, scores, softmax, P·V, adds, ⊙, activation) | — | present because the recognised layout requires them; type labels carry their own provenance (RMSNorm from the epsilon key, activation from `config.json` or the family) |
+| Connections | — | always: GGUF/safetensors store no execution graph |
+| Playback | — | dependency order only; no values, timings or hardware activity |
+
+## 6a. Tensor values, experiments and benchmarks
+
+Scans stay header-only. Values are read only when the user asks, one bounded window at a time:
+
+```text
+TensorRecord (offset, file_index, dtype, shape) ──► tensordata.matrixView  → [slices][rows][cols], bytes per row
+                                                └─► windowBytes(row, rows) → byte range inside the tensor (≤ 64 MiB)
+api.tensorBytes(scan, tensor, start, end)
+   local app      GET /api/scans/{id}/tensor-bytes   (allowed roots, file size unchanged since scan, bounds, cap)
+   browser        File.slice on the file picked for the scan (filestore.ts, tab memory only; re-attach after reload)
+   hf:// scans    HTTP Range request to huggingface.co pinned to the scanned commit (both editions)
+        └─► tensor.worker.ts: decode (ggml/safetensors formats) → stats, histogram, row norms, column profile
+```
+
+| Module | Role |
+|---|---|
+| `engine/tensordata.ts` | storage codecs, GGML/row-major → matrix view, row windows, decoders (ported from `ggml-quants.c`, checked against `gguf-py`), statistics |
+| `engine/tensorwork.ts`, `tensor.worker.ts` | runs decoding and experiments in a Web Worker, with a same-thread fallback |
+| `engine/shapeflow.ts` | per-role operation and shape transformation, plus checks of the real shape against hyperparameters |
+| `engine/experiments.ts` | round-to-nearest quantizers and magnitude/N:M/row pruning on a copy; error metrics |
+| `engine/benchmarks.ts` | llama-bench JSON/JSONL/CSV parser with validation; local-run conversion; browser storage |
+| `components/GraphView3D.tsx`, `OpInspector.tsx`, `graphStyle.ts`, `scene3d.ts` | 3D computational graph renderer, operation/connection inspector, shared colours, viewport plumbing (see §5a) |
+| `components/Heatmap.tsx`, `charts.tsx` | canvas heatmap (zoom/pan, max-magnitude aggregation) and SVG chart primitives |
+
+Nothing here writes to model files. The local endpoint is read-only GET, returns raw bytes (the page decodes them), and refuses ranges outside the tensor, changed files, files outside allowed roots, and reads over 64 MiB.
+
 ## 7. Frontend state
 
 There is no router or global store. `App.tsx` owns the open scan, the tab, history and preferences:

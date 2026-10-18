@@ -2,9 +2,11 @@
 // Real-model inference tests run only when both are set:
 //   E2E_LLAMA_CPP_DIR = folder with llama-server   E2E_GGUF = a small GGUF (e.g. gemma-3-1b Q4_K_M)
 import { expect, test } from "@playwright/test";
+import { f32Pattern } from "../src/test/fixtures";
 import { fixture, watchErrors } from "./helpers";
 
 const tiny = fixture("local-tiny.gguf", { nLayers: 4 });
+const valued = fixture("local-valued.gguf", { nLayers: 2, wtype: "F32", ftype: 0 }, (name, _dtype, n) => f32Pattern(name, n));
 const REAL = process.env.E2E_GGUF;
 const RUNTIME = !!process.env.E2E_LLAMA_CPP_DIR;
 
@@ -22,6 +24,7 @@ test("scans a local file by path and survives a bad path", async ({ page }) => {
   await page.getByRole("button", { name: "Scan", exact: true }).click();
   await expect(page.locator(".topbar-title")).toHaveText("tiny-llama");
   await page.getByRole("navigation", { name: "Main", exact: true }).getByRole("button", { name: "Architecture" }).click();
+  await page.getByRole("radio", { name: "2D" }).click();
   await expect(page.locator(".layer-row:not(.global-row)")).toHaveCount(4);
   w.assertClean();
 });
@@ -41,7 +44,7 @@ test("deleting the open model returns to History and disables model pages", asyn
     await expect(remove).toHaveCount(n - 1);
   }
   await expect(page.getByText("No model loaded")).toBeVisible();
-  await expect(nav.getByRole("button", { name: "Performance" })).toBeDisabled();
+  await expect(nav.getByRole("button", { name: "Memory" })).toBeDisabled();
 });
 
 test("settings shows runtime detection and measured system memory", async ({ page }) => {
@@ -101,7 +104,7 @@ test.describe("real model inference", () => {
     await expect(page.getByRole("button", { name: "Generate" })).toBeEnabled();
 
     // measured vs estimated on the Performance page
-    await nav.getByRole("button", { name: "Performance" }).click();
+    await nav.getByRole("button", { name: "Memory" }).click();
     await expect(page.getByRole("columnheader", { name: "Allocated (reported by llama.cpp)" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Generation runs" })).toBeVisible();
     await expect(page.locator("table", { hasText: "Decode tok/s" }).locator("tbody tr")).toHaveCount(1);
@@ -111,4 +114,18 @@ test.describe("real model inference", () => {
     await expect(page.getByRole("button", { name: "Load model" })).toBeVisible();
     w.assertClean();
   });
+});
+
+test("reads tensor values from disk through the local server", async ({ page }) => {
+  const w = watchErrors(page);
+  await scanPath(page, valued);
+  await expect(page.locator(".topbar-title")).toHaveText("tiny-llama");
+  await page.getByRole("navigation", { name: "Main", exact: true }).getByRole("button", { name: "Tensors" }).click();
+  await page.getByLabel("Search tensors").fill("blk.1.ffn_down");
+  await page.getByRole("cell", { name: "blk.1.ffn_down.weight" }).click();
+  await page.getByRole("button", { name: /Read all values/ }).click();
+  await expect(page.getByText("read from file")).toBeVisible();
+  await expect(page.locator(".stats-grid").first()).toContainText("NaN / Inf0 / 0");
+  await expect(page.locator(".heatmap canvas")).toBeVisible();
+  w.assertClean();
 });

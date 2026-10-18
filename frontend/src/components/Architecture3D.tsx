@@ -17,6 +17,8 @@ interface Props {
   visible: Set<string>;
   quality: RenderQuality;
   showLabels: boolean;
+  /** Layer-by-layer mode: the camera follows the selected layer. */
+  follow?: boolean;
 }
 
 interface Block {
@@ -49,7 +51,7 @@ const QUALITY: Record<RenderQuality, { aa: boolean; dpr: number; edges: boolean 
 };
 
 /** Schematic 3D stack: one slab per layer, block width ∝ bytes. Rendered on demand with a single instanced mesh. */
-export default function Architecture3D({ stack, globals, selection, onSelect, matches, visible, quality, showLabels }: Props) {
+export default function Architecture3D({ stack, globals, selection, onSelect, matches, visible, quality, showLabels, follow = false }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
@@ -154,6 +156,16 @@ export default function Architecture3D({ stack, globals, selection, onSelect, ma
       const em = new THREE.LineBasicMaterial({ color: new THREE.Color(cssVar("--scene-edge") || "#ffffff"), transparent: true, opacity: 0.55 });
       scene.add(new THREE.LineSegments(eg, em));
       disposables.push(eg, em);
+    }
+    // Residual stream (illustrative): a rail to the left of the stack with a stub into every layer.
+    if (rows.length > 1) {
+      const railX = -Math.max(...rows.map((r) => r.w)) / 2 - 0.6;
+      const pts = [railX, rows[0].y, DEPTH / 2, railX, rows[rows.length - 1].y, DEPTH / 2];
+      for (const r of rows) pts.push(railX, r.y, DEPTH / 2, -r.w / 2, r.y, DEPTH / 2);
+      const rg = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+      const rm = new THREE.LineBasicMaterial({ color: new THREE.Color(cssVar("--accent") || "#3b9eff"), transparent: true, opacity: 0.6 });
+      scene.add(new THREE.LineSegments(rg, rm));
+      disposables.push(rg, rm);
     }
     const frameGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
     const frameMat = new THREE.LineBasicMaterial({ color: new THREE.Color(cssVar("--accent") || "#0071e3") });
@@ -359,6 +371,9 @@ export default function Architecture3D({ stack, globals, selection, onSelect, ma
   useEffect(() => {
     api.current?.restyle();
   }, [selection, matches, visible, showLabels]);
+  useEffect(() => {
+    if (follow) api.current?.fit(selection);
+  }, [follow, selection]);
 
   const onKey = (e: KeyboardEvent) => {
     const a = api.current;
@@ -397,7 +412,7 @@ export default function Architecture3D({ stack, globals, selection, onSelect, ma
         <button className="btn sm" onClick={() => api.current?.reset()} title="Frame the whole model (R)">
           Fit all / reset
         </button>
-        <span className="small faint">Drag to orbit · right-drag or Shift-drag to pan · scroll to zoom · ↑/↓ to step through layers</span>
+        <span className="small faint">Drag to orbit · right-drag or Shift-drag to pan · scroll to zoom · ↑/↓ step layers · the blue rail is the residual stream</span>
       </div>
       <div
         className="canvas-3d"

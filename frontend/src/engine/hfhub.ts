@@ -251,6 +251,28 @@ async function readmeExcerpt(client: HubClient, repo: string, sha: string, sibs:
   }
 }
 
+// ------------------------------------------------------------------ tensor bytes on request
+
+/**
+ * Reads bytes [start, end) of a file from a scanned Hub repository, pinned to the commit that was scanned.
+ * Used only when the user asks to see tensor values; the range is exactly what is displayed.
+ */
+export async function readHubRange(hub: HubInfo, scanFilePath: string, start: number, end: number, opts: { token?: string | null; signal?: AbortSignal } = {}): Promise<ArrayBuffer> {
+  const m = /^hf:\/\/[^@]+@[0-9a-f]+\/(.+)$/.exec(scanFilePath);
+  if (!m) throw new ScanError(`not a Hub file: ${scanFilePath}`);
+  if (end <= start) return new ArrayBuffer(0);
+  const client = new HubClient(opts.token?.trim() || null, undefined, opts.signal);
+  const url = `${HUB}/${hub.repo}/resolve/${hub.sha}/${m[1].split("/").map(encodeURIComponent).join("/")}`;
+  const r = await client.fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+  if (r.status !== 206) {
+    await r.body?.cancel(); // never stream a whole weight file because a server ignored the Range header
+    throw new ScanError(`the Hub did not honour a byte-range request (HTTP ${r.status})`);
+  }
+  const buf = await r.arrayBuffer();
+  if (buf.byteLength !== end - start) throw new ScanError(`short read from the Hub: expected ${end - start} bytes, got ${buf.byteLength}`);
+  return buf;
+}
+
 // ------------------------------------------------------------------ entry point
 
 export async function scanHub(input: string, opts: HubOptions = {}): Promise<ScanResult> {

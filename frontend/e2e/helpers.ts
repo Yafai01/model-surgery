@@ -2,15 +2,15 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Page, expect } from "@playwright/test";
-import { ggufBytes, llamaLike } from "../src/test/fixtures";
+import { type Fill, ggufBytes, llamaLike } from "../src/test/fixtures";
 
 export const dir = mkdtempSync(join(tmpdir(), "ms-e2e-"));
 
-/** Writes a synthetic llama-style GGUF (headers + zero data) and returns its absolute path. */
-export function fixture(name: string, opts: Parameters<typeof llamaLike>[0] = {}): string {
+/** Writes a synthetic llama-style GGUF (headers + zero data, or `fill` data) and returns its absolute path. */
+export function fixture(name: string, opts: Parameters<typeof llamaLike>[0] = {}, fill?: Fill): string {
   const { kv, tensors } = llamaLike(opts);
   const p = join(dir, name);
-  writeFileSync(p, ggufBytes(kv, tensors));
+  writeFileSync(p, ggufBytes(kv, tensors, { fill }));
   return p;
 }
 

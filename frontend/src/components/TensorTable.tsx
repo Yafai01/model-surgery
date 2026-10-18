@@ -1,13 +1,27 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { componentColor, download, fmtBytes, fmtInt, shapeStr } from "../format";
 import type { ScanResult, TensorRecord } from "../types";
-import { Prov } from "./common";
+import { Prov, activate } from "./common";
+import TensorInspector from "./TensorInspector";
 
 type SortKey = "index" | "name" | "layer" | "component" | "dtype" | "n_elements" | "n_bytes" | "offset";
 const PAGE = 100;
 
-export default function TensorTable({ scan }: { scan: ScanResult }) {
+export default function TensorTable({ scan, focus, onOpenLab }: { scan: ScanResult; focus?: string | null; onOpenLab?: (name: string) => void }) {
   const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string | null>(focus ?? null);
+  const inspectorRef = useRef<HTMLDivElement>(null);
+  const selectedTensor = useMemo(() => scan.tensors.find((t) => t.name === selected) ?? null, [scan.tensors, selected]);
+  useEffect(() => {
+    if (focus) {
+      setSelected(focus);
+      setQuery(focus);
+    }
+  }, [focus]);
+  const select = (name: string) => {
+    setSelected(name);
+    requestAnimationFrame(() => inspectorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
   const [component, setComponent] = useState("");
   const [dtype, setDtype] = useState("");
   const [layer, setLayer] = useState("");
@@ -69,10 +83,10 @@ export default function TensorTable({ scan }: { scan: ScanResult }) {
     <div className="page">
       <div className="page-head">
         <div>
-          <h2>Tensors</h2>
+          <h2>Tensor explorer</h2>
           <p>
             {fmtInt(scan.tensors.length)} tensors. Name, shape, dtype, size and offset <Prov p="verified" /> · layer & component <Prov p="inferred" /> ·
-            shapes in {orderNote}.
+            shapes in {orderNote}. Select a tensor to inspect its operation and read its values.
           </p>
         </div>
       </div>
@@ -127,7 +141,7 @@ export default function TensorTable({ scan }: { scan: ScanResult }) {
             </button>
           </div>
         </div>
-        <div className="table-wrap" style={{ maxHeight: "calc(100vh - 330px)" }}>
+        <div className="table-wrap" style={{ maxHeight: selectedTensor ? "38vh" : "calc(100vh - 330px)" }}>
           <table>
             <thead>
               <tr>
@@ -144,7 +158,13 @@ export default function TensorTable({ scan }: { scan: ScanResult }) {
             </thead>
             <tbody>
               {shown.map((t) => (
-                <tr key={t.name}>
+                <tr
+                  key={t.name}
+                  className={`clickable ${t.name === selected ? "selected" : ""}`}
+                  onClick={() => select(t.name)}
+                  aria-selected={t.name === selected}
+                  {...activate(() => select(t.name))}
+                >
                   <td className="num faint">{t.index}</td>
                   <td className="mono small break">{t.name}</td>
                   <td className="num">{t.layer ?? "—"}</td>
@@ -163,6 +183,21 @@ export default function TensorTable({ scan }: { scan: ScanResult }) {
             </tbody>
           </table>
         </div>
+      </div>
+      <div ref={inspectorRef}>
+        {selectedTensor ? (
+          <div className="card">
+            <div className="card-head">
+              <h3>Inspector</h3>
+              <button className="btn ghost sm" onClick={() => setSelected(null)}>
+                Close
+              </button>
+            </div>
+            <TensorInspector key={selectedTensor.name} scan={scan} tensor={selectedTensor} onOpenLab={onOpenLab} />
+          </div>
+        ) : (
+          <p className="small faint">Select a row to inspect a tensor.</p>
+        )}
       </div>
     </div>
   );

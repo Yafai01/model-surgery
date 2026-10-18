@@ -1,5 +1,5 @@
 // Synthetic GGUF / safetensors builders for the engine tests. Mirrors backend/tests/helpers.py so the
-// two engines can be fed byte-identical files. Tensor data is all zeros: only headers matter.
+// two engines can be fed byte-identical files. Tensor data is zeros unless a `fill` is given (value-viewer tests).
 
 import { GGML_BY_NAME } from "../engine/ggml";
 import type { FileLike } from "../engine/source";
@@ -59,7 +59,19 @@ function writeValue(w: Writer, type: KVType, v: unknown) {
   }
 }
 
-export function ggufBytes(kv: KV[], tensors: TensorSpec[], opts: { alignment?: number; truncate?: number } = {}): Uint8Array {
+/** Optional tensor data: return the bytes for a tensor (exactly its stored size), or null for zeros. */
+export type Fill = (name: string, dtype: string, nBytes: number) => Uint8Array | null;
+
+/** Deterministic F32 values: a smooth signal plus a few large "outlier" columns, so statistics are non-trivial. */
+export function f32Pattern(name: string, nBytes: number): Uint8Array {
+  const n = nBytes / 4;
+  const seed = [...name].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const v = new Float32Array(n);
+  for (let i = 0; i < n; i++) v[i] = Math.sin((i + seed % 97) * 0.731) * 0.05 + (i % 64 === 5 ? 0.9 : 0);
+  return new Uint8Array(v.buffer);
+}
+
+export function ggufBytes(kv: KV[], tensors: TensorSpec[], opts: { alignment?: number; truncate?: number; fill?: Fill } = {}): Uint8Array {
   const align = opts.alignment ?? 32;
   const w = new Writer();
   w.bytes(new TextEncoder().encode("GGUF"));
@@ -82,8 +94,18 @@ export function ggufBytes(kv: KV[], tensors: TensorSpec[], opts: { alignment?: n
     cursor += size + ((align - (size % align)) % align);
   }
   w.zeros((align - (w.len % align)) % align);
+  const dataStart = w.len;
   w.zeros(cursor);
   const out = w.out();
+  if (opts.fill) {
+    let off = 0;
+    for (const [name, shape, dtype] of tensors) {
+      const size = tensorSize(dtype, shape);
+      const b = opts.fill(name, dtype, size);
+      if (b) out.set(b.subarray(0, size), dataStart + off);
+      off += size + ((align - (size % align)) % align);
+    }
+  }
   return opts.truncate ? out.slice(0, out.length - opts.truncate) : out;
 }
 

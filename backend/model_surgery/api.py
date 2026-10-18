@@ -44,6 +44,7 @@ from .tooling import ToolsReport
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 MAX_IMPORT_BYTES = 64 * 1024 * 1024
+MAX_TENSOR_READ = 64 * 1024 * 1024
 CSRF_HEADER = "x-model-surgery"
 MODEL_SUFFIXES = {".gguf": "gguf", ".safetensors": "safetensors", ".json": "json", ".bin": "pickle", ".pt": "pickle", ".pth": "pickle", ".ckpt": "pickle", ".onnx": "onnx"}
 CSP = (
@@ -252,6 +253,50 @@ def create_app(settings: Settings | None = None, job_manager: JobManager | None 
         suffix = {"json": "scan.json", "csv": "tensors.csv", "md": "report.md"}[format]
         utf8_name = quote(f"{r.name[:60]}.{suffix}", safe="")
         return Response(body, media_type=media, headers={"Content-Disposition": f"attachment; filename=\"{stem}.{suffix}\"; filename*=UTF-8''{utf8_name}"})
+
+    @app.get("/api/scans/{scan_id}/tensor-bytes")
+    def tensor_bytes(
+        scan_id: str,
+        name: str = Query(min_length=1, max_length=1024),
+        start: int = Query(0, ge=0),
+        end: int = Query(ge=1),
+    ) -> Response:
+        """Raw bytes [start, end) of one tensor, relative to its first byte, for the tensor value viewer.
+
+        Read-only and bounded: the range must lie inside the tensor recorded in the scan, the file must still
+        have the size it had when scanned, and at most MAX_TENSOR_READ bytes are returned. Nothing is decoded
+        or deserialised here; the page decodes the bytes.
+        """
+        r = _scan(scan_id)
+        if r.is_remote:
+            raise HTTPException(400, "remote scans are read from the Hub by the page")
+        t = next((x for x in r.tensors if x.name == name), None)
+        if t is None:
+            raise HTTPException(404, "tensor not found in this scan")
+        if t.offset is None or t.n_bytes is None:
+            raise HTTPException(400, "this tensor has no byte range in the file")
+        if end <= start or end > t.n_bytes:
+            raise HTTPException(400, "requested range is outside the tensor")
+        if end - start > MAX_TENSOR_READ:
+            raise HTTPException(413, f"refusing to read more than {MAX_TENSOR_READ // (1024 * 1024)} MiB at once")
+        if not 0 <= t.file_index < len(r.files):
+            raise HTTPException(400, "tensor refers to a missing file entry")
+        f = r.files[t.file_index]
+        p = Path(f.path)
+        if not settings.is_allowed(p):
+            raise HTTPException(403, "model file is outside the configured allowed roots")
+        try:
+            size = p.stat().st_size
+            if size != f.size_bytes:
+                raise HTTPException(409, "the file changed since it was scanned; scan it again")
+            with open(p, "rb") as fh:
+                fh.seek(t.offset + start)
+                data = fh.read(end - start)
+        except OSError as e:
+            raise HTTPException(404, f"cannot read the model file: {e.strerror}") from None
+        if len(data) != end - start:
+            raise HTTPException(409, "short read: the file is smaller than the scan recorded")
+        return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
     # -- memory -------------------------------------------------------------
     @app.get("/api/devices", response_model=list[DeviceProfile])

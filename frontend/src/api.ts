@@ -16,9 +16,11 @@ import type {
   RuntimeStatus,
   ScanSummary,
   SystemInfo,
+  TensorRecord,
   ToolDryRun,
   ToolsReport,
 } from "./types";
+import { getHubToken } from "./hubSession";
 
 /**
  * Two editions share one UI:
@@ -38,6 +40,34 @@ export class ApiError extends Error {
 }
 
 export type ExportFormat = "json" | "csv" | "md";
+
+/** Largest byte range read for one tensor view (the UI asks for windows of whole rows below this). */
+export const MAX_TENSOR_READ = 64 * 1024 * 1024;
+
+/** Thrown when tensor bytes need the model files to be picked again (browser edition, after a reload). */
+export class NeedsFilesError extends ApiError {
+  constructor(message: string) {
+    super(message, 409);
+  }
+}
+
+/** Reads a tensor's bytes from the Hugging Face Hub (remote scans, both editions). */
+async function hubTensorBytes(scan: ScanResult, t: TensorRecord, start: number, end: number, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const { readHubRange } = await import("./engine/hfhub");
+  const f = scan.files[t.file_index];
+  try {
+    return await readHubRange(scan.hub!, f.path, t.offset! + start, t.offset! + end, { token: getHubToken(), signal });
+  } catch (e) {
+    throw new ApiError((e as Error).message, 400);
+  }
+}
+
+function checkTensorRange(scan: ScanResult, t: TensorRecord, start: number, end: number) {
+  if (t.offset === null || t.n_bytes === null) throw new ApiError("this tensor has no byte range in the file", 400);
+  if (start < 0 || end > t.n_bytes || end <= start) throw new ApiError("requested range is outside the tensor", 400);
+  if (end - start > MAX_TENSOR_READ) throw new ApiError(`refusing to read more than ${MAX_TENSOR_READ / 1048576} MiB at once`, 413);
+  if (!scan.files[t.file_index]) throw new ApiError("tensor refers to a missing file entry", 400);
+}
 
 export interface HubScanOptions {
   file?: string | null;
@@ -87,6 +117,10 @@ export interface Api {
   tokenize(text: string, addSpecial: boolean): Promise<{ n_tokens: number; tokens: { id: number; piece: string }[]; truncated: boolean }>;
   /** Streams generation events; resolves when the stream ends. Abort the signal to stop generating. */
   generate(req: GenerateRequest, onEvent: (e: GenerationEvent) => void, signal: AbortSignal): Promise<void>;
+  /** Bytes [start, end) of a tensor (relative to its first byte), read on explicit request only. */
+  tensorBytes(scan: ScanResult, t: TensorRecord, start: number, end: number, signal?: AbortSignal): Promise<ArrayBuffer>;
+  /** Browser edition: re-attach model files to a stored scan so tensor values can be read. Returns files matched. */
+  attachFiles(scan: ScanResult, files: File[]): Promise<number>;
 }
 
 /** Reads an application/x-ndjson response line by line. */
@@ -193,6 +227,23 @@ const httpApi: Api = {
       if (!signal.aborted) throw e; // aborting the fetch is how the user stops generation
     }
   },
+  async tensorBytes(scan, t, start, end, signal) {
+    checkTensorRange(scan, t, start, end);
+    if (scan.hub) return hubTensorBytes(scan, t, start, end, signal);
+    const r = await fetch(`/api/scans/${q(scan.id)}/tensor-bytes?name=${q(t.name)}&start=${start}&end=${end}`, { signal });
+    if (!r.ok) {
+      let msg = `${r.status} ${r.statusText}`;
+      try {
+        const j = await r.json();
+        if (typeof j?.detail === "string") msg = j.detail;
+      } catch {
+        /* non-JSON */
+      }
+      throw new ApiError(msg, r.status);
+    }
+    return r.arrayBuffer();
+  },
+  attachFiles: () => Promise.reject(new ApiError("the local app reads model files from disk; nothing to attach", 400)),
 };
 
 // ---------------------------------------------------------------- in-browser engine
@@ -238,6 +289,7 @@ const browserApi: Api = {
     try {
       const r = await scanner.scanFiles(files);
       await store.saveScan(r);
+      (await import("./engine/filestore")).attachFiles(r, files);
       return r;
     } catch (e) {
       throw new ApiError((e as Error).message, 400);
@@ -250,7 +302,10 @@ const browserApi: Api = {
   },
   scans: async () => (await loadEngine()).store.listScans(),
   getScan: must,
-  deleteScan: async (id) => (await loadEngine()).store.deleteScan(id),
+  async deleteScan(id) {
+    (await import("./engine/filestore")).forget(id);
+    return (await loadEngine()).store.deleteScan(id);
+  },
   async exportText(id, format) {
     const s = await must(id);
     const { reports } = await loadEngine();
@@ -290,6 +345,17 @@ const browserApi: Api = {
   runtimeMeasurements: async () => [],
   tokenize: notInBrowser,
   generate: notInBrowser,
+  async tensorBytes(scan, t, start, end, signal) {
+    checkTensorRange(scan, t, start, end);
+    if (scan.hub) return hubTensorBytes(scan, t, start, end, signal);
+    const f = (await import("./engine/filestore")).attachedFile(scan.id, t.file_index);
+    if (!f) throw new NeedsFilesError(`pick ${scan.files[t.file_index].path.split(/[\/]/).pop()} again to read its values (files are not kept after a reload)`);
+    if (f.size !== scan.files[t.file_index].size_bytes) throw new ApiError("the attached file's size differs from the scanned file", 409);
+    return f.slice(t.offset! + start, t.offset! + end).arrayBuffer();
+  },
+  async attachFiles(scan, files) {
+    return (await import("./engine/filestore")).attachFiles(scan, files);
+  },
 };
 
 export const api: Api = BROWSER_EDITION ? browserApi : httpApi;

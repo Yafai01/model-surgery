@@ -3,6 +3,7 @@ import { api } from "../api";
 import { download, fmtBytes, fmtTime } from "../format";
 import type { Comparison, ScanResult, ScanSummary } from "../types";
 import { Callout, EstimateBanner, Spinner } from "./common";
+import CompareCharts from "./CompareCharts";
 
 interface Props {
   scan: ScanResult | null;
@@ -92,10 +93,12 @@ export default function ReportsPage({ scan, history, onError }: Props) {
     <div className="page">
       <div className="page-head">
         <div>
-          <h2>Reports & comparison</h2>
-          <p>Export scan results, generate a GitHub-ready Markdown report, and compare two scanned models.</p>
+          <h2>Compare & export</h2>
+          <p>Compare scanned models side by side, diff two of them tensor by tensor, and export reports.</p>
         </div>
       </div>
+
+      {history.length > 0 ? <CompareCharts history={history} current={scan} /> : <p className="dim">Scan a model to compare it with others.</p>}
 
       <div className="card">
         <div className="card-head">
@@ -144,7 +147,7 @@ export default function ReportsPage({ scan, history, onError }: Props) {
 
       <div className="card">
         <div className="card-head">
-          <h3>Compare two models</h3>
+          <h3>Detailed diff of two models</h3>
         </div>
         {history.length < 2 ? (
           <p className="dim">Scan at least two models to compare them (for example a source model and its quantized output).</p>
